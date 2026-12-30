@@ -27,6 +27,7 @@ import {
   ImageIcon,
   X,
   Loader2,
+  Clock,
 } from "lucide-react"
 import { PageWrapper } from "@/components/shared/page-wrapper"
 import { Button } from "@/components/ui/button"
@@ -38,6 +39,8 @@ interface Category {
   code?: string
   description?: string
   color: string
+  examDuration?: number
+  examQuestionCount?: number
   questionCount: number
 }
 
@@ -420,6 +423,8 @@ export default function QuestionsPage() {
     name: "",
     description: "",
     color: "#1B64F2",
+    examDuration: 30,
+    examQuestionCount: 15,
   })
 
   useEffect(() => {
@@ -755,27 +760,59 @@ export default function QuestionsPage() {
     }
   }
 
+  const editingCat = editingCatId ? categories.find((c) => c.id === editingCatId) : undefined
+  const editingCatMaxQuestions = editingCat?.questionCount ?? null
+  const isExamQCountExceeding =
+    editingCat !== undefined &&
+    editingCatMaxQuestions !== null &&
+    Number(catForm.examQuestionCount) > editingCatMaxQuestions &&
+    (editingCatMaxQuestions > 0 || Number(catForm.examQuestionCount) !== (editingCat.examQuestionCount ?? 15))
+
   // Category handlers
   const handleSaveCategory = async () => {
     if (!catForm.name.trim()) {
       message.error("ক্যাটাগরির নাম দিন")
       return
     }
+    const parsedDuration = Number(catForm.examDuration)
+    if (!Number.isFinite(parsedDuration) || parsedDuration < 1 || parsedDuration > 300) {
+      message.error("পরীক্ষার সময় ১ থেকে ৩০০ মিনিটের মধ্যে হতে হবে")
+      return
+    }
+    const parsedQCount = Number(catForm.examQuestionCount)
+    if (!Number.isFinite(parsedQCount) || parsedQCount < 1 || parsedQCount > 500) {
+      message.error("প্রশ্নের সংখ্যা ১ থেকে ৫০০ এর মধ্যে হতে হবে")
+      return
+    }
+    if (isExamQCountExceeding && editingCatMaxQuestions !== null) {
+      message.error(
+        editingCatMaxQuestions === 0
+          ? "এই ক্যাটাগরিতে কোনো প্রশ্ন নেই (০টি)। আগে প্রশ্ন যোগ করুন।"
+          : `পরীক্ষার প্রশ্ন সংখ্যা (${Math.round(parsedQCount)}টি) বিদ্যমান মোট প্রশ্নের (${editingCatMaxQuestions}টি) বেশি হতে পারবে না।`
+      )
+      return
+    }
 
     setSavingCat(true)
     try {
+      const payload = {
+        ...catForm,
+        examDuration: Math.round(parsedDuration),
+        examQuestionCount: Math.round(parsedQCount),
+      }
       if (editingCatId) {
-        await axios.put(`/api/question-categories/${editingCatId}`, catForm, {
+        await axios.put(`/api/question-categories/${editingCatId}`, payload, {
           headers: { "x-company-id": companyId },
         })
         message.success("ক্যাটাগরি আপডেট করা হয়েছে")
+        setCatModalOpen(false)
       } else {
-        await axios.post("/api/question-categories", catForm, {
+        await axios.post("/api/question-categories", payload, {
           headers: { "x-company-id": companyId },
         })
         message.success("নতুন ক্যাটাগরি তৈরি হয়েছে")
       }
-      setCatForm({ name: "", description: "", color: "#1B64F2" })
+      setCatForm({ name: "", description: "", color: "#1B64F2", examDuration: 30, examQuestionCount: 15 })
       setEditingCatId(null)
       fetchCategories()
     } catch (error: any) {
@@ -964,7 +1001,7 @@ export default function QuestionsPage() {
                   type="button"
                   onClick={() => {
                     setEditingCatId(null)
-                    setCatForm({ name: "", description: "", color: "#1B64F2" })
+                    setCatForm({ name: "", description: "", color: "#1B64F2", examDuration: 30, examQuestionCount: 15 })
                     setCatModalOpen(true)
                   }}
                   className="text-[11px] font-bold text-[#005CC1] hover:text-[#004ca3] flex items-center gap-1 transition-colors hover:underline"
@@ -1011,20 +1048,24 @@ export default function QuestionsPage() {
                 {categories.map((cat) => {
                   const active = selectedCategory === cat.id
                   const cleanName = (cat.name || "").split("/")[0].trim()
+                  const duration = cat.examDuration ?? 30
+                  const examQCount = cat.examQuestionCount ?? 15
 
                   return (
-                    <button
+                    <div
                       key={cat.id}
-                      type="button"
-                      onClick={() => setSelectedCategory(cat.id)}
                       className={cn(
-                        "w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-all text-left group",
+                        "w-full flex items-center justify-between gap-1 px-2.5 py-2 rounded-xl text-xs font-bold transition-all group",
                         active
                           ? "bg-[#005CC1] text-white shadow-xs"
                           : "text-slate-700 hover:bg-slate-50"
                       )}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCategory(cat.id)}
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                      >
                         <span
                           className="w-2.5 h-2.5 rounded-full shrink-0 transition-transform group-hover:scale-110"
                           style={{
@@ -1032,16 +1073,86 @@ export default function QuestionsPage() {
                           }}
                         />
                         <span className="truncate">{cleanName}</span>
+                      </button>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setEditingCatId(cat.id)
+                            setCatForm({
+                              name: cleanName,
+                              description: cat.description || "",
+                              color: cat.color || "#1B64F2",
+                              examDuration: duration,
+                              examQuestionCount: examQCount,
+                            })
+                            setCatModalOpen(true)
+                          }}
+                          title={`পরীক্ষার সময় (${duration} মি.) পরিবর্তন করুন`}
+                          className={cn(
+                            "inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full transition-colors cursor-pointer",
+                            active
+                              ? "bg-white/20 text-white hover:bg-white/30"
+                              : "bg-blue-50 text-[#005CC1] hover:bg-blue-100"
+                          )}
+                        >
+                          <Clock className="h-2.5 w-2.5" />
+                          <span>{duration}মি.</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setEditingCatId(cat.id)
+                            setCatForm({
+                              name: cleanName,
+                              description: cat.description || "",
+                              color: cat.color || "#1B64F2",
+                              examDuration: duration,
+                              examQuestionCount: examQCount,
+                            })
+                            setCatModalOpen(true)
+                          }}
+                          title={`মোট প্রশ্ন ব্যাংক: ${cat.questionCount} | পরীক্ষায় আসবে: ${examQCount}টি (পরিবর্তন করতে ক্লিক করুন)`}
+                          className={cn(
+                            "text-[10px] font-bold px-2 py-0.5 rounded-full transition-colors cursor-pointer",
+                            active
+                              ? "bg-white/20 text-white hover:bg-white/30"
+                              : "bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900"
+                          )}
+                        >
+                          {examQCount}/{cat.questionCount}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setEditingCatId(cat.id)
+                            setCatForm({
+                              name: cleanName,
+                              description: cat.description || "",
+                              color: cat.color || "#1B64F2",
+                              examDuration: duration,
+                              examQuestionCount: examQCount,
+                            })
+                            setCatModalOpen(true)
+                          }}
+                          title="ক্যাটাগরি সম্পাদনা করুন"
+                          className={cn(
+                            "p-1 rounded-lg transition-colors cursor-pointer",
+                            active
+                              ? "text-white/80 hover:text-white hover:bg-white/20"
+                              : "text-slate-400 hover:text-[#005CC1] hover:bg-blue-50"
+                          )}
+                        >
+                          <Edit2 className="h-3 w-3" />
+                        </button>
                       </div>
-                      <span
-                        className={cn(
-                          "text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0",
-                          active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
-                        )}
-                      >
-                        {cat.questionCount}
-                      </span>
-                    </button>
+                    </div>
                   )
                 })}
               </div>
@@ -1052,7 +1163,7 @@ export default function QuestionsPage() {
                   type="button"
                   onClick={() => {
                     setEditingCatId(null)
-                    setCatForm({ name: "", description: "", color: "#1B64F2" })
+                    setCatForm({ name: "", description: "", color: "#1B64F2", examDuration: 30, examQuestionCount: 15 })
                     setCatModalOpen(true)
                   }}
                   className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border border-dashed border-slate-300 text-slate-600 hover:text-[#005CC1] hover:border-blue-300 hover:bg-blue-50/50 text-xs font-semibold transition-all"
@@ -1340,7 +1451,7 @@ export default function QuestionsPage() {
                   type="button"
                   onClick={() => {
                     setEditingCatId(null)
-                    setCatForm({ name: "", description: "", color: "#1B64F2" })
+                    setCatForm({ name: "", description: "", color: "#1B64F2", examDuration: 30, examQuestionCount: 15 })
                     setCatModalOpen(true)
                   }}
                   className="text-xs font-bold text-[#005CC1] hover:underline flex items-center gap-1"
@@ -1658,6 +1769,99 @@ export default function QuestionsPage() {
                 required
               />
 
+              {/* Dynamic Exam Duration (Minutes) */}
+              <div className="space-y-2">
+                <FloatingInput
+                  id="cat-duration"
+                  type="number"
+                  label="পরীক্ষার সময় (মিনিট) *"
+                  value={catForm.examDuration}
+                  onChange={(e) => {
+                    const val = e.target.value === "" ? 0 : Number(e.target.value)
+                    setCatForm({ ...catForm, examDuration: val })
+                  }}
+                  icon={Clock}
+                  required
+                />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500 font-medium">দ্রুত নির্বাচন:</span>
+                  {[10, 15, 20, 30, 45, 60].map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => setCatForm({ ...catForm, examDuration: mins })}
+                      className={cn(
+                        "text-[11px] font-bold px-2 py-0.5 rounded-lg border transition-all cursor-pointer",
+                        catForm.examDuration === mins
+                          ? "bg-[#005CC1] text-white border-[#005CC1]"
+                          : "bg-white text-slate-600 border-slate-200 hover:border-blue-300 hover:text-[#005CC1]"
+                      )}
+                    >
+                      {mins} মি.
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Dynamic Exam Question Count */}
+              <div className="space-y-2">
+                <FloatingInput
+                  id="cat-qcount"
+                  type="number"
+                  label={
+                    editingCatMaxQuestions !== null
+                      ? `পরীক্ষার প্রশ্ন সংখ্যা (বিদ্যমান: ${editingCatMaxQuestions}টি) *`
+                      : "পরীক্ষার প্রশ্ন সংখ্যা (ডিফল্ট ১৫) *"
+                  }
+                  value={catForm.examQuestionCount}
+                  onChange={(e) => {
+                    const val = e.target.value === "" ? 0 : Number(e.target.value)
+                    setCatForm({ ...catForm, examQuestionCount: val })
+                  }}
+                  icon={HelpCircle}
+                  required
+                />
+                {isExamQCountExceeding && editingCatMaxQuestions !== null && (
+                  <p className="text-[11px] font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                    {editingCatMaxQuestions === 0
+                      ? "এই ক্যাটাগরিতে কোনো প্রশ্ন নেই (০টি)। প্রশ্ন সংখ্যা পরিবর্তন করার আগে প্রশ্ন যোগ করুন।"
+                      : `পরীক্ষার প্রশ্ন সংখ্যা (${catForm.examQuestionCount}টি) বিদ্যমান মোট প্রশ্নের (${editingCatMaxQuestions}টি) বেশি হতে পারবে না।`}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500 font-medium">দ্রুত নির্বাচন:</span>
+                  {[10, 15, 20, 25, 30, 40, 50].map((cnt) => {
+                    const exceedsBank =
+                      editingCatMaxQuestions !== null &&
+                      editingCatMaxQuestions > 0 &&
+                      cnt > editingCatMaxQuestions
+                    return (
+                      <button
+                        key={cnt}
+                        type="button"
+                        disabled={exceedsBank}
+                        onClick={() => setCatForm({ ...catForm, examQuestionCount: cnt })}
+                        title={
+                          exceedsBank
+                            ? `বিদ্যমান প্রশ্ন মাত্র ${editingCatMaxQuestions}টি`
+                            : `${cnt}টি প্রশ্ন নির্ধারণ করুন`
+                        }
+                        className={cn(
+                          "text-[11px] font-bold px-2 py-0.5 rounded-lg border transition-all",
+                          exceedsBank
+                            ? "bg-slate-100 text-slate-300 border-slate-200 cursor-not-allowed"
+                            : catForm.examQuestionCount === cnt
+                            ? "bg-[#005CC1] text-white border-[#005CC1] cursor-pointer"
+                            : "bg-white text-slate-600 border-slate-200 hover:border-blue-300 hover:text-[#005CC1] cursor-pointer"
+                        )}
+                      >
+                        {cnt}টি
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
               {/* Color Selector */}
               <div className="flex items-center justify-between pt-1">
                 <div className="flex items-center gap-2">
@@ -1685,7 +1889,7 @@ export default function QuestionsPage() {
                       variant="ghost"
                       onClick={() => {
                         setEditingCatId(null)
-                        setCatForm({ name: "", description: "", color: "#1B64F2" })
+                        setCatForm({ name: "", description: "", color: "#1B64F2", examDuration: 30, examQuestionCount: 15 })
                       }}
                     >
                       বাতিল
@@ -1694,8 +1898,8 @@ export default function QuestionsPage() {
                   <Button
                     size="sm"
                     onClick={handleSaveCategory}
-                    disabled={savingCat}
-                    className="bg-[#005CC1] hover:bg-[#004ca3] text-white font-semibold text-xs px-4 rounded-xl"
+                    disabled={savingCat || isExamQCountExceeding}
+                    className="bg-[#005CC1] hover:bg-[#004ca3] text-white font-semibold text-xs px-4 rounded-xl disabled:opacity-50"
                   >
                     {savingCat ? "সংরক্ষণ হচ্ছে..." : editingCatId ? "হালনাগাদ" : "+ যোগ করুন"}
                   </Button>
@@ -1720,8 +1924,15 @@ export default function QuestionsPage() {
                           style={{ backgroundColor: cat.color }}
                         />
                         <span className="text-xs font-bold text-slate-800 truncate">{cleanCatName}</span>
+                        <span className="text-[10px] font-semibold bg-blue-50 text-[#005CC1] px-2 py-0.5 rounded-full shrink-0 inline-flex items-center gap-1">
+                          <Clock className="h-2.5 w-2.5" />
+                          {cat.examDuration ?? 30} মি.
+                        </span>
+                        <span className="text-[10px] font-semibold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full shrink-0">
+                          পরীক্ষা: {cat.examQuestionCount ?? 15}টি
+                        </span>
                         <span className="text-[10px] font-semibold bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full shrink-0">
-                          {cat.questionCount} প্রশ্ন
+                          মোট: {cat.questionCount}
                         </span>
                       </div>
 
@@ -1730,7 +1941,13 @@ export default function QuestionsPage() {
                           type="button"
                           onClick={() => {
                             setEditingCatId(cat.id)
-                            setCatForm({ name: cleanCatName, description: cat.description || "", color: cat.color })
+                            setCatForm({
+                              name: cleanCatName,
+                              description: cat.description || "",
+                              color: cat.color,
+                              examDuration: cat.examDuration ?? 30,
+                              examQuestionCount: cat.examQuestionCount ?? 15,
+                            })
                           }}
                           className="p-1 text-slate-400 hover:text-[#005CC1] rounded"
                           title="সম্পাদনা"

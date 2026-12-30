@@ -22,11 +22,25 @@ export async function createCategory(body: any, companyId: string, userId?: stri
     if (!body?.name || !body.name.trim()) {
       return badRequest("ক্যাটাগরির নাম দেওয়া আবশ্যক / Category name is required")
     }
+    if (body.examDuration !== undefined) {
+      const dur = Number(body.examDuration)
+      if (!Number.isFinite(dur) || dur < 1 || dur > 300) {
+        return badRequest("পরীক্ষার সময় ১ থেকে ৩০০ মিনিটের মধ্যে হতে হবে / Exam duration must be between 1 and 300 minutes")
+      }
+    }
+    if (body.examQuestionCount !== undefined) {
+      const qCount = Number(body.examQuestionCount)
+      if (!Number.isFinite(qCount) || qCount < 1 || qCount > 500) {
+        return badRequest("প্রশ্নের সংখ্যা ১ থেকে ৫০০ এর মধ্যে হতে হবে / Question count must be between 1 and 500")
+      }
+    }
     const created = await questionService.createCategory(
       {
         name: body.name,
         description: body.description,
         color: body.color,
+        examDuration: body.examDuration,
+        examQuestionCount: body.examQuestionCount,
         companyId,
       },
       userId
@@ -42,12 +56,27 @@ export async function updateCategory(id: string, body: any, companyId: string, u
     if (!id || !isValidObjectId(id) || !companyId || !isValidObjectId(companyId)) {
       return badRequest("Valid IDs are required")
     }
+    if (body?.examDuration !== undefined) {
+      const dur = Number(body.examDuration)
+      if (!Number.isFinite(dur) || dur < 1 || dur > 300) {
+        return badRequest("পরীক্ষার সময় ১ থেকে ৩০০ মিনিটের মধ্যে হতে হবে / Exam duration must be between 1 and 300 minutes")
+      }
+    }
+    if (body?.examQuestionCount !== undefined) {
+      const qCount = Number(body.examQuestionCount)
+      if (!Number.isFinite(qCount) || qCount < 1 || qCount > 500) {
+        return badRequest("প্রশ্নের সংখ্যা ১ থেকে ৫০০ এর মধ্যে হতে হবে / Question count must be between 1 and 500")
+      }
+    }
     const updated = await questionService.updateCategory(id, companyId, body, userId)
     if (!updated) {
       return notFound("Category not found")
     }
     return ok(updated, 200, "Category updated successfully")
   } catch (error: any) {
+    if (error?.statusCode === 400) {
+      return badRequest(error.message)
+    }
     return fail(error)
   }
 }

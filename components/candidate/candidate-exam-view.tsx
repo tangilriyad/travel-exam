@@ -42,6 +42,8 @@ interface CategoryItem {
   name: string
   code?: string
   color?: string
+  examDuration?: number
+  examQuestionCount?: number
   questionCount?: number
 }
 
@@ -319,6 +321,8 @@ export function CandidateExamView({
       name: c.name,
       code: c.code,
       color: c.color,
+      examDuration: 30,
+      examQuestionCount: 15,
       questionCount: realExamData.questions.filter((q) => q.setId === c.id).length || 15,
     }))
   }, [])
@@ -344,6 +348,8 @@ export function CandidateExamView({
               name: cat.name,
               code: cat.code,
               color: cat.color || "#1B64F2",
+              examDuration: Number(cat.examDuration) > 0 ? Number(cat.examDuration) : 30,
+              examQuestionCount: Number(cat.examQuestionCount) > 0 ? Number(cat.examQuestionCount) : 15,
               questionCount: cat.questionCount || 15,
             }
           })
@@ -387,11 +393,14 @@ export function CandidateExamView({
   const [showFinalSubmitConfirm, setShowFinalSubmitConfirm] = useState(false)
   const [showCancelConfirm, setShowCancelConfirm] = useState(false)
   const [showCompletionModal, setShowCompletionModal] = useState(false)
+  const [reviewFilter, setReviewFilter] = useState<"ALL" | "CORRECT" | "WRONG" | "UNANSWERED">("ALL")
   const [showStartConfirm, setShowStartConfirm] = useState(false)
   const [showExitConfirm, setShowExitConfirm] = useState(false)
   const [isBrowserFullscreen, setIsBrowserFullscreen] = useState(false)
   const [savingResult, setSavingResult] = useState(false)
   const [mounted, setMounted] = useState(false)
+  const finishExamRef = useRef<() => void>(() => {})
+  const hasSubmittedRef = useRef(false)
 
   useEffect(() => {
     setMounted(true)
@@ -446,15 +455,14 @@ export function CandidateExamView({
     }
   }, [])
 
-  // Start timer when entering EXAM
+  // Start timer when entering EXAM (pauses once submitted)
   useEffect(() => {
-    if (screen !== "EXAM") return
+    if (screen !== "EXAM" || showCompletionModal) return
 
     const timer = setInterval(() => {
       setTimeLeft((prev) => {
         if (prev <= 1) {
           clearInterval(timer)
-          handleFinishExam()
           return 0
         }
         return prev - 1
@@ -462,7 +470,14 @@ export function CandidateExamView({
     }, 1000)
 
     return () => clearInterval(timer)
-  }, [screen])
+  }, [screen, showCompletionModal])
+
+  // Auto-submit safely with fresh answers/stats when countdown hits 0
+  useEffect(() => {
+    if (screen === "EXAM" && timeLeft === 0 && !showCompletionModal && !hasSubmittedRef.current) {
+      finishExamRef.current()
+    }
+  }, [screen, timeLeft, showCompletionModal])
 
   // Format seconds to MM:SS
   const formattedTutorialTime = useMemo(() => {
@@ -486,7 +501,7 @@ export function CandidateExamView({
       const dbCatId = dbCategoryMap[selectedCategory.name] || selectedCategory.id
 
       try {
-        let res = await axios.get(`/api/questions?categoryId=${dbCatId}&pageSize=100`, {
+        let res = await axios.get(`/api/questions?categoryId=${dbCatId}&pageSize=500`, {
           headers: companyId ? { "x-company-id": companyId } : {},
         })
         let rawData = res.data?.data
@@ -494,7 +509,7 @@ export function CandidateExamView({
 
         // If no questions found by category ID, query without category filter and match by category
         if (items.length === 0) {
-          res = await axios.get(`/api/questions?pageSize=100`, {
+          res = await axios.get(`/api/questions?pageSize=500`, {
             headers: companyId ? { "x-company-id": companyId } : {},
           })
           rawData = res.data?.data
@@ -561,13 +576,23 @@ export function CandidateExamView({
         ;[shuffledLoaded[i], shuffledLoaded[j]] = [shuffledLoaded[j], shuffledLoaded[i]]
       }
 
-      // Pick exactly 15 random questions from the category pool
-      const selected15Questions = shuffledLoaded.slice(0, 15)
+      // Pick configured number of random questions (default 15 if not set)
+      const targetQuestionCount =
+        selectedCategory?.examQuestionCount && selectedCategory.examQuestionCount > 0
+          ? selectedCategory.examQuestionCount
+          : 15
+      const selectedQuestions = shuffledLoaded.slice(0, targetQuestionCount)
+      const durationMinutes =
+        selectedCategory?.examDuration && selectedCategory.examDuration > 0
+          ? selectedCategory.examDuration
+          : 30
 
-      setExamQuestions(selected15Questions)
+      hasSubmittedRef.current = false
+      setReviewFilter("ALL")
+      setExamQuestions(selectedQuestions)
       setCurrentIndex(0)
       setAnswers({})
-      setTimeLeft(1800) // 30 mins
+      setTimeLeft(durationMinutes * 60)
       setScreen("EXAM")
       setShowStartConfirm(false)
     } finally {
@@ -663,7 +688,7 @@ export function CandidateExamView({
       }
     })
 
-    const totalQuestions = examQuestions.length || 15
+    const totalQuestions = examQuestions.length || selectedCategory?.examQuestionCount || 15
     const percentage = Math.round((correctCount / totalQuestions) * 100)
     const isPassed = percentage >= 50
 
@@ -680,9 +705,13 @@ export function CandidateExamView({
 
   // Submit and calculate score + save to MongoDB
   const handleFinishExam = async () => {
+    if (hasSubmittedRef.current) return
+    hasSubmittedRef.current = true
+
     setShowSubmitConfirm(false)
     setShowFinalSubmitConfirm(false)
     setShowCancelConfirm(false)
+    setReviewFilter("ALL")
     setShowCompletionModal(true)
 
     // Exit browser fullscreen on exam complete
@@ -717,6 +746,8 @@ export function CandidateExamView({
       setSavingResult(false)
     }
   }
+
+  finishExamRef.current = handleFinishExam
 
   const answeredCount = Object.keys(answers).length
   const currentQ = examQuestions[currentIndex]
@@ -792,17 +823,32 @@ export function CandidateExamView({
                   {cat.name}
                 </span>
 
-                {/* Small Question Count Pill */}
-                <span
-                  className={cn(
-                    "mt-2 text-[10px] font-bold px-2 py-0.5 rounded-full",
-                    isSelected
-                      ? "bg-white text-[#005CC1] shadow-2xs"
-                      : "bg-slate-100 text-slate-500"
-                  )}
-                >
-                  {cat.questionCount || 15}টি প্রশ্ন
-                </span>
+                {/* Small Question Count & Dynamic Duration Pill */}
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-1">
+                  <span
+                    className={cn(
+                      "text-[10px] font-bold px-2 py-0.5 rounded-full",
+                      isSelected
+                        ? "bg-white text-[#005CC1] shadow-2xs"
+                        : "bg-slate-100 text-slate-500"
+                    )}
+                  >
+                    {cat.questionCount
+                      ? Math.min(cat.questionCount, cat.examQuestionCount || 15)
+                      : cat.examQuestionCount || 15}টি প্রশ্ন
+                  </span>
+                  <span
+                    className={cn(
+                      "text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-0.5",
+                      isSelected
+                        ? "bg-[#005CC1] text-white"
+                        : "bg-blue-50 text-[#005CC1]"
+                    )}
+                  >
+                    <Clock className="h-2.5 w-2.5" />
+                    {cat.examDuration || 30} মি.
+                  </span>
+                </div>
               </motion.button>
             )
           })}
@@ -816,7 +862,7 @@ export function CandidateExamView({
             </div>
             <div>
               <span className="text-[10px] font-bold text-slate-400 block uppercase">সময় বরাদ্দ</span>
-              <span className="text-xs font-bold text-slate-800">৩০ মিনিট</span>
+              <span className="text-xs font-bold text-slate-800">{selectedCategory?.examDuration || 30} মিনিট</span>
             </div>
           </div>
 
@@ -826,7 +872,11 @@ export function CandidateExamView({
             </div>
             <div>
               <span className="text-[10px] font-bold text-slate-400 block uppercase">মোট প্রশ্ন</span>
-              <span className="text-xs font-bold text-slate-800">{selectedCategory.questionCount || 15}টি বহুনির্বাচনী</span>
+              <span className="text-xs font-bold text-slate-800">
+                {selectedCategory?.questionCount
+                  ? Math.min(selectedCategory.questionCount, selectedCategory.examQuestionCount || 15)
+                  : selectedCategory?.examQuestionCount || 15}টি বহুনির্বাচনী
+              </span>
             </div>
           </div>
 
@@ -1779,99 +1829,290 @@ export function CandidateExamView({
           </div>,
           document.body
         )}
-        {/* Post-Exam Thank You / Practical Exam Notification Modal with Result Info Cards from Image */}
+        {/* Post-Exam Thank You + Answer Review Modal (Correct / Wrong + Highlighted Correct Answer) */}
         {showCompletionModal && mounted && createPortal(
-          <div className="fixed inset-0 z-[99999] bg-slate-900/50 backdrop-blur-md flex items-center justify-center p-4 sm:p-8 overflow-y-auto select-none">
+          <div className="fixed inset-0 z-[99999] bg-slate-900/60 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 overflow-hidden select-none">
             <motion.div 
               initial={{ opacity: 0, scale: 0.94, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.94, y: 15 }}
               transition={{ duration: 0.25, ease: "easeOut" }}
-              className="bg-white rounded-3xl shadow-2xl border border-slate-100 max-w-2xl w-full p-8 sm:p-12 text-center relative overflow-hidden"
+              className="bg-white rounded-3xl shadow-2xl border border-slate-100 max-w-4xl w-full max-h-[92vh] flex flex-col relative overflow-hidden"
             >
               {/* Decorative background glows */}
               <div className="absolute -top-28 -right-28 w-64 h-64 bg-emerald-100 rounded-full blur-3xl pointer-events-none" />
               <div className="absolute -bottom-28 -left-28 w-64 h-64 bg-blue-100 rounded-full blur-3xl pointer-events-none" />
 
-              {/* Success Badge */}
-              <div className="mx-auto w-20 h-20 rounded-full bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center mb-6 shadow-xs relative z-10">
-                <CheckCircle2 className="h-11 w-11 stroke-[2.5]" />
+              {/* Scrollable Body */}
+              <div className="flex-1 overflow-y-auto p-5 sm:p-8 space-y-6 relative z-10">
+                {/* Header & Summary */}
+                <div className="text-center space-y-3">
+                  <div className="mx-auto w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center shadow-xs">
+                    <CheckCircle2 className="h-8 w-8 sm:h-9 sm:w-9 stroke-[2.5]" />
+                  </div>
+
+                  <h2 className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight">
+                    ধন্যবাদ
+                  </h2>
+
+                  <p className="text-base sm:text-lg font-bold text-slate-700 leading-relaxed">
+                    আপনার পরীক্ষা সফলভাবে সম্পন্ন হয়েছে।
+                  </p>
+                </div>
+
+                {/* 4 Summary Cards */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="bg-[#f8fafc] border border-[#e2e8f0] rounded-2xl py-3 px-3 text-center shadow-2xs">
+                    <span className="text-xs font-semibold text-[#475569] block mb-0.5">
+                      মোট প্রশ্ন
+                    </span>
+                    <span className="text-2xl font-black text-[#0f172a]">
+                      {resultStats.totalQuestions}
+                    </span>
+                  </div>
+
+                  <div className="bg-[#f0fdf4] border border-[#86efac] rounded-2xl py-3 px-3 text-center shadow-2xs">
+                    <span className="text-xs font-semibold text-[#059669] block mb-0.5">
+                      সঠিক উত্তর
+                    </span>
+                    <span className="text-2xl font-black text-[#059669]">
+                      {resultStats.correctCount}
+                    </span>
+                  </div>
+
+                  <div className="bg-[#fff1f2] border border-[#fecdd3] rounded-2xl py-3 px-3 text-center shadow-2xs">
+                    <span className="text-xs font-semibold text-[#dc2626] block mb-0.5">
+                      ভুল উত্তর
+                    </span>
+                    <span className="text-2xl font-black text-[#dc2626]">
+                      {resultStats.wrongCount}
+                    </span>
+                  </div>
+
+                  <div className="bg-[#fffbeb] border border-[#fde68a] rounded-2xl py-3 px-3 text-center shadow-2xs">
+                    <span className="text-xs font-semibold text-[#b45309] block mb-0.5">
+                      উত্তর দেননি
+                    </span>
+                    <span className="text-2xl font-black text-[#b45309]">
+                      {resultStats.unansweredCount}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Practical Exam Note */}
+                <div className="text-center">
+                  <p className="text-sm sm:text-base font-bold text-[#005CC1] bg-blue-50/90 py-2.5 px-5 rounded-2xl border border-blue-100/80 leading-relaxed">
+                    (আপনি ব্যবহারিক পরীক্ষার জন্য চলে যান)
+                  </p>
+                </div>
+
+                {/* Answer Sheet Review Section */}
+                <div className="space-y-4 pt-2 border-t border-slate-200/80 text-left">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <FileCheck className="h-5 w-5 text-[#005CC1] shrink-0" />
+                      <h3 className="text-base sm:text-lg font-black text-slate-900">
+                        উত্তরপত্র পর্যালোচনা (Answer Review)
+                      </h3>
+                    </div>
+
+                    {/* Filter Tabs */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[
+                        { key: "ALL" as const, label: `সব (${examQuestions.length})` },
+                        { key: "CORRECT" as const, label: `সঠিক (${resultStats.correctCount})` },
+                        { key: "WRONG" as const, label: `ভুল (${resultStats.wrongCount})` },
+                        { key: "UNANSWERED" as const, label: `বাকি (${resultStats.unansweredCount})` },
+                      ].map((tab) => (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          onClick={() => setReviewFilter(tab.key)}
+                          className={cn(
+                            "px-3 py-1 rounded-full text-xs font-bold border transition-all cursor-pointer",
+                            reviewFilter === tab.key
+                              ? "bg-[#005CC1] text-white border-[#005CC1] shadow-2xs"
+                              : "bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-50"
+                          )}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Reviewed Question Cards */}
+                  <div className="space-y-3.5">
+                    {examQuestions
+                      .map((q, idx) => {
+                        const userAns = answers[idx]?.toUpperCase()
+                        const correctAns = (q.correctAnswer || "").toUpperCase()
+                        const status: "CORRECT" | "WRONG" | "UNANSWERED" = !userAns
+                          ? "UNANSWERED"
+                          : userAns === correctAns
+                          ? "CORRECT"
+                          : "WRONG"
+                        return { q, idx, userAns, correctAns, status }
+                      })
+                      .filter((item) => reviewFilter === "ALL" || item.status === reviewFilter)
+                      .map(({ q, idx, userAns, correctAns, status }) => (
+                        <div
+                          key={q.id || idx}
+                          className={cn(
+                            "rounded-2xl border-2 p-4 sm:p-5 space-y-3 transition-all",
+                            status === "CORRECT"
+                              ? "border-emerald-200 bg-emerald-50/20"
+                              : status === "WRONG"
+                              ? "border-rose-200 bg-rose-50/20"
+                              : "border-amber-200 bg-amber-50/20"
+                          )}
+                        >
+                          {/* Question Header */}
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <span
+                                className={cn(
+                                  "h-7 w-7 rounded-lg text-xs font-black flex items-center justify-center shrink-0 mt-0.5",
+                                  status === "CORRECT"
+                                    ? "bg-emerald-600 text-white"
+                                    : status === "WRONG"
+                                    ? "bg-rose-600 text-white"
+                                    : "bg-amber-500 text-white"
+                                )}
+                              >
+                                {idx + 1}
+                              </span>
+                              <p className="text-sm sm:text-base font-bold text-slate-900 leading-snug">
+                                {q.questionText}
+                              </p>
+                            </div>
+
+                            <span
+                              className={cn(
+                                "inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-extrabold shrink-0 border",
+                                status === "CORRECT"
+                                  ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                                  : status === "WRONG"
+                                  ? "bg-rose-100 text-rose-800 border-rose-300"
+                                  : "bg-amber-100 text-amber-800 border-amber-300"
+                              )}
+                            >
+                              {status === "CORRECT" ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5 stroke-[3]" />
+                                  <span>সঠিক</span>
+                                </>
+                              ) : status === "WRONG" ? (
+                                <>
+                                  <X className="h-3.5 w-3.5 stroke-[3]" />
+                                  <span>ভুল</span>
+                                </>
+                              ) : (
+                                <>
+                                  <AlertCircle className="h-3.5 w-3.5" />
+                                  <span>উত্তর দেননি</span>
+                                </>
+                              )}
+                            </span>
+                          </div>
+
+                          {/* Optional Question Image */}
+                          {q.imageUrl && (
+                            <div className="rounded-xl border border-slate-200 bg-white p-2 flex justify-center">
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={q.imageUrl}
+                                alt={`Question ${idx + 1}`}
+                                className="max-h-40 object-contain rounded-lg"
+                              />
+                            </div>
+                          )}
+
+                          {/* Options with Correct & Wrong Markings */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {q.options.map((opt) => {
+                              const optKey = opt.key.toUpperCase()
+                              const isCorrectOpt = optKey === correctAns
+                              const isUserSelected = optKey === userAns
+                              const isWrongSelection = isUserSelected && !isCorrectOpt
+
+                              return (
+                                <div
+                                  key={opt.key}
+                                  className={cn(
+                                    "flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-semibold transition-all",
+                                    isCorrectOpt
+                                      ? "bg-emerald-50 border-emerald-400 text-emerald-950 ring-1 ring-emerald-300"
+                                      : isWrongSelection
+                                      ? "bg-rose-50 border-rose-400 text-rose-950 ring-1 ring-rose-300"
+                                      : "bg-white border-slate-200/80 text-slate-600"
+                                  )}
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <span
+                                      className={cn(
+                                        "h-6 w-6 rounded-md text-xs font-black flex items-center justify-center shrink-0",
+                                        isCorrectOpt
+                                          ? "bg-emerald-600 text-white"
+                                          : isWrongSelection
+                                          ? "bg-rose-600 text-white"
+                                          : "bg-slate-100 text-slate-600"
+                                      )}
+                                    >
+                                      {opt.key}
+                                    </span>
+                                    <span className="leading-snug break-words">{opt.text}</span>
+                                  </div>
+
+                                  {isCorrectOpt && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shrink-0">
+                                      <Check className="h-3 w-3 stroke-[3]" />
+                                      <span>{isUserSelected ? "আপনার উত্তর (সঠিক)" : "সঠিক উত্তর"}</span>
+                                    </span>
+                                  )}
+
+                                  {isWrongSelection && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold shrink-0">
+                                      <X className="h-3 w-3 stroke-[3]" />
+                                      <span>আপনার উত্তর (ভুল)</span>
+                                    </span>
+                                  )}
+                                </div>
+                              )
+                            })}
+                          </div>
+
+                          {/* Optional Explanation */}
+                          {q.explanation && (
+                            <div className="rounded-xl bg-blue-50/70 border border-blue-200/70 px-3 py-2 text-xs text-slate-700 leading-relaxed">
+                              <strong className="text-[#005CC1]">ব্যাখ্যা: </strong>
+                              {q.explanation}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                  </div>
+                </div>
               </div>
 
-              {/* Title: ধন্যবাদ */}
-              <h2 className="text-4xl sm:text-5xl font-black text-slate-900 tracking-tight mb-4 relative z-10">
-                ধন্যবাদ
-              </h2>
-
-              <p className="text-xl sm:text-2xl font-bold text-slate-800 leading-relaxed mb-6 relative z-10">
-                আপনার পরীক্ষা সফলভাবে সম্পন্ন হয়েছে।
-              </p>
-
-              {/* Exact 4 Cards matching user's image */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 my-6 relative z-10">
-                {/* 1. মোট প্রশ্ন */}
-                <div className="bg-[#f8fafc] border border-[#e2e8f0] rounded-2xl py-3.5 px-3 sm:px-4 text-center shadow-2xs">
-                  <span className="text-xs sm:text-sm font-semibold text-[#475569] block mb-1">
-                    মোট প্রশ্ন
-                  </span>
-                  <span className="text-2xl sm:text-3xl font-black text-[#0f172a]">
-                    {resultStats.totalQuestions}
-                  </span>
-                </div>
-
-                {/* 2. সঠিক উত্তর */}
-                <div className="bg-[#f0fdf4] border border-[#86efac] rounded-2xl py-3.5 px-3 sm:px-4 text-center shadow-2xs">
-                  <span className="text-xs sm:text-sm font-semibold text-[#059669] block mb-1">
-                    সঠিক উত্তর
-                  </span>
-                  <span className="text-2xl sm:text-3xl font-black text-[#059669]">
-                    {resultStats.correctCount}
-                  </span>
-                </div>
-
-                {/* 3. ভুল উত্তর */}
-                <div className="bg-[#fff1f2] border border-[#fecdd3] rounded-2xl py-3.5 px-3 sm:px-4 text-center shadow-2xs">
-                  <span className="text-xs sm:text-sm font-semibold text-[#dc2626] block mb-1">
-                    ভুল উত্তর
-                  </span>
-                  <span className="text-2xl sm:text-3xl font-black text-[#dc2626]">
-                    {resultStats.wrongCount}
-                  </span>
-                </div>
-
-                {/* 4. উত্তর দেননি */}
-                <div className="bg-[#fffbeb] border border-[#fde68a] rounded-2xl py-3.5 px-3 sm:px-4 text-center shadow-2xs">
-                  <span className="text-xs sm:text-sm font-semibold text-[#b45309] block mb-1">
-                    উত্তর দেননি
-                  </span>
-                  <span className="text-2xl sm:text-3xl font-black text-[#b45309]">
-                    {resultStats.unansweredCount}
-                  </span>
-                </div>
+              {/* Sticky Footer Action Button */}
+              <div className="p-4 sm:p-5 border-t border-slate-200 bg-white/95 backdrop-blur-xs shrink-0 relative z-10">
+                <button
+                  type="button"
+                  onClick={() => {
+                    hasSubmittedRef.current = false
+                    setShowCompletionModal(false)
+                    setScreen("SELECT")
+                    setExamQuestions([])
+                    setAnswers({})
+                    setCurrentIndex(0)
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-3 bg-[#005CC1] hover:bg-[#004ca3] active:scale-98 text-white font-extrabold text-base sm:text-lg py-3.5 px-8 rounded-2xl shadow-lg shadow-blue-500/25 transition-all cursor-pointer group"
+                >
+                  <Home className="h-5 w-5" />
+                  <span>হোম পেজে যান (Home)</span>
+                </button>
               </div>
-
-              {/* Exact note text from image */}
-              <div className="mb-8 relative z-10">
-                <p className="text-base sm:text-lg font-bold text-[#005CC1] bg-blue-50/90 py-3.5 px-6 rounded-2xl border border-blue-100/80 leading-relaxed">
-                  (আপনি ব্যবহারিক পরীক্ষার জন্য চলে যান)
-                </p>
-              </div>
-
-              {/* Home Action Button */}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowCompletionModal(false)
-                  setScreen("SELECT")
-                  setExamQuestions([])
-                  setAnswers({})
-                  setCurrentIndex(0)
-                }}
-                className="w-full inline-flex items-center justify-center gap-3 bg-[#005CC1] hover:bg-[#004ca3] active:scale-98 text-white font-extrabold text-lg py-4 px-8 rounded-2xl shadow-lg shadow-blue-500/25 transition-all cursor-pointer group relative z-10"
-              >
-                <Home className="h-6 w-6" />
-                <span>হোম পেজে যান (Home)</span>
-              </button>
             </motion.div>
           </div>,
           document.body

@@ -8,6 +8,8 @@ const QuestionCategorySchema = new Schema(
     description: { type: String, trim: true },
     companyId: { type: Types.ObjectId, ref: "Company", required: true, index: true },
     color: { type: String, default: "#1B64F2" },
+    examDuration: { type: Number, default: 30, min: 1 },
+    examQuestionCount: { type: Number, default: 15, min: 1 },
     status: {
       type: String,
       enum: ["active", "inactive"],

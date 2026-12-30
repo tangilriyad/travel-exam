@@ -3,6 +3,7 @@ import { QuestionCategory } from "@/models/question-category"
 import connectMongoose from "@/lib/mongoose"
 import { Types } from "mongoose"
 import { deleteFileFromGridFS } from "@/lib/gridfs"
+import { AppError } from "@/errors/AppError"
 
 async function deleteMediaAttachment(keyOrUrl?: string) {
   if (!keyOrUrl) return
@@ -123,6 +124,8 @@ export async function listCategories(companyId: string) {
         code: cat.code || "",
         description: cat.description || "",
         color: cat.color || "#1B64F2",
+        examDuration: cat.examDuration ?? 30,
+        examQuestionCount: cat.examQuestionCount ?? 15,
         status: cat.status,
         questionCount,
         createdAt: cat.createdAt,
@@ -134,17 +137,23 @@ export async function listCategories(companyId: string) {
 }
 
 export async function createCategory(
-  data: { name: string; description?: string; color?: string; companyId: string },
+  data: { name: string; description?: string; color?: string; examDuration?: number; examQuestionCount?: number; companyId: string },
   userId?: string
 ) {
   await connectMongoose()
   const companyOid = new Types.ObjectId(data.companyId)
   const userOid = userId ? new Types.ObjectId(userId) : undefined
+  const parsedDuration = Number(data.examDuration)
+  const examDuration = Number.isFinite(parsedDuration) && parsedDuration >= 1 ? Math.round(parsedDuration) : 30
+  const parsedQCount = Number(data.examQuestionCount)
+  const examQuestionCount = Number.isFinite(parsedQCount) && parsedQCount >= 1 ? Math.round(parsedQCount) : 15
 
   const category = await QuestionCategory.create({
     name: data.name.trim(),
     description: data.description?.trim(),
     color: data.color || "#1B64F2",
+    examDuration,
+    examQuestionCount,
     companyId: companyOid,
     status: "active",
     createdBy: userOid,
@@ -155,6 +164,8 @@ export async function createCategory(
     id: String(category._id),
     name: category.name,
     color: category.color,
+    examDuration: category.examDuration ?? 30,
+    examQuestionCount: category.examQuestionCount ?? 15,
     description: category.description,
     status: category.status,
     questionCount: 0,
@@ -164,7 +175,7 @@ export async function createCategory(
 export async function updateCategory(
   id: string,
   companyId: string,
-  data: { name?: string; description?: string; color?: string },
+  data: { name?: string; description?: string; color?: string; examDuration?: number; examQuestionCount?: number },
   userId?: string
 ) {
   await connectMongoose()
@@ -175,6 +186,44 @@ export async function updateCategory(
   if (data.name) update.name = data.name.trim()
   if (data.description !== undefined) update.description = data.description.trim()
   if (data.color) update.color = data.color
+  if (data.examDuration !== undefined) {
+    const parsedDuration = Number(data.examDuration)
+    if (Number.isFinite(parsedDuration) && parsedDuration >= 1) {
+      update.examDuration = Math.round(parsedDuration)
+    }
+  }
+  if (data.examQuestionCount !== undefined) {
+    const parsedQCount = Number(data.examQuestionCount)
+    if (Number.isFinite(parsedQCount) && parsedQCount >= 1) {
+      const roundedQCount = Math.round(parsedQCount)
+      const [existingCat, existingQuestionCount] = await Promise.all([
+        QuestionCategory.findOne({ _id: catOid, companyId: companyOid }).select("examQuestionCount").lean(),
+        Question.countDocuments({
+          companyId: companyOid,
+          categoryId: catOid,
+          status: { $ne: "inactive" },
+        }),
+      ])
+      const prevQCount = (existingCat as any)?.examQuestionCount ?? 15
+
+      if (roundedQCount > existingQuestionCount) {
+        if (existingQuestionCount === 0 && roundedQCount !== prevQCount) {
+          throw new AppError(
+            "এই ক্যাটাগরিতে কোনো প্রশ্ন নেই (০টি)। আগে প্রশ্ন যোগ করুন। / This category has 0 questions. Please add questions first.",
+            400
+          )
+        }
+        if (existingQuestionCount > 0) {
+          throw new AppError(
+            `পরীক্ষার প্রশ্ন সংখ্যা (${roundedQCount}টি) বিদ্যমান মোট প্রশ্নের (${existingQuestionCount}টি) বেশি হতে পারবে না। / Exam question count (${roundedQCount}) cannot exceed existing questions (${existingQuestionCount}).`,
+            400
+          )
+        }
+      }
+
+      update.examQuestionCount = roundedQCount
+    }
+  }
 
   const updated = await QuestionCategory.findOneAndUpdate(
     { _id: catOid, companyId: companyOid },
@@ -227,7 +276,7 @@ export async function listQuestions(companyId: string, params: ListQuestionsPara
   await connectMongoose()
   const companyOid = new Types.ObjectId(companyId)
   const page = Math.max(1, params.page || 1)
-  const pageSize = Math.max(1, Math.min(100, params.pageSize || 20))
+  const pageSize = Math.max(1, Math.min(500, params.pageSize || 20))
   const skip = (page - 1) * pageSize
 
   const query: any = {
